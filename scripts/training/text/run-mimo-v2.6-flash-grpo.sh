@@ -48,8 +48,9 @@ TRAIN_CMD=(
     --rollout-max-prompt-len "${MAX_PROMPT_LEN:-2048}" --rollout-max-response-len "${MAX_RESPONSE_LEN:-2048}"
     --rollout-max-context-len "$CONTEXT_LENGTH" --sglang-context-length "$CONTEXT_LENGTH"
     --rollout-num-gpus-per-engine "${ROLLOUT_TP:-4}" --sglang-dtype bfloat16
+    # Use the text decoder without constructing the optional audio/vision towers.
     # Match the Megatron router even when the HF config requests BF16 router logits.
-    --sglang-json-model-override-args '{"moe_router_dtype":"float32"}'
+    --sglang-json-model-override-args '{"moe_router_dtype":"float32","audio_config":null}'
     --sglang-mem-fraction-static "${SGLANG_MEM_FRACTION:-0.6}"
     --use-rollout-routing-replay
 )

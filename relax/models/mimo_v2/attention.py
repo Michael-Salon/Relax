@@ -10,6 +10,7 @@ import dataclasses
 import torch
 from megatron.bridge.models.conversion.param_mapping import AutoMapping
 from megatron.core.extensions.transformer_engine import TEDotProductAttention
+from megatron.core.tensor_parallel.layers import set_tensor_model_parallel_attributes
 from megatron.core.transformer.attention import SelfAttention
 
 
@@ -106,6 +107,10 @@ class MiMoV2TEDotProductAttention(TEDotProductAttention):
             **kwargs,
         )
         self.attention_value_scale = config.attention_value_scale
+        if config.softmax_type == "learnable":
+            # TE stores only this TP rank's heads. The rollout weight updater
+            # gathers by Megatron parameter metadata before invoking Bridge.
+            set_tensor_model_parallel_attributes(self.softmax_offset, True, 0, 1)
 
     def forward(self, query, key, value, attention_mask, attn_mask_type, **kwargs):
         if self.attention_value_scale is not None:

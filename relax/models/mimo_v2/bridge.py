@@ -14,6 +14,15 @@ from megatron.core.models.gpt.gpt_model import GPTModel
 from .provider import MiMoV2ModelProvider
 
 
+class MiMoV2QKVMapping(MiMoV2FlashQKVMapping):
+    def _get_config(self, module: torch.nn.Module) -> MiMoV2ModelProvider:
+        config = super()._get_config(module)
+        # During a rollout push a PP rank can convert a remote layer using
+        # another decoder layer's config. Use the resolved global HF name.
+        layer = int(self.hf_param["q"].split(".")[2])
+        return config.get_config_for_layer(layer + 1)
+
+
 @MegatronModelBridge.register_bridge(
     source="MiMoV2ForCausalLM", target=GPTModel, provider=MiMoV2ModelProvider, model_type="mimo_v2"
 )
@@ -106,7 +115,7 @@ class MiMoV2Bridge(MegatronModelBridge):
             for m, h in gated.items()
         ]
         mappings.append(
-            MiMoV2FlashQKVMapping(
+            MiMoV2QKVMapping(
                 megatron_param="decoder.layers.*.self_attention.linear_qkv.weight",
                 q="model.layers.*.self_attn.q_proj.weight",
                 k="model.layers.*.self_attn.k_proj.weight",

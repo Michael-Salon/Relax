@@ -5,13 +5,16 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import math
 
 import torch
 from megatron.bridge.models.conversion.param_mapping import AutoMapping
 from megatron.core.extensions.transformer_engine import TEDotProductAttention
 from megatron.core.tensor_parallel.layers import set_tensor_model_parallel_attributes
 from megatron.core.transformer.attention import SelfAttention
+from megatron.core.utils import get_te_version
 
 
 def _qkv_group_sizes(*, heads_per_group: int, qk_dim: int, v_dim: int) -> list[int]:
@@ -96,8 +99,24 @@ class MiMoV2TEDotProductAttention(TEDotProductAttention):
     """
 
     def __init__(self, config, layer_number, attn_mask_type, attention_type, attention_dropout=None, **kwargs):
+        # A2A partitions the physical head dimension. Repeat adjacent KV heads
+        # only inside the attention kernel; all projections keep the original
+        # GQA weights. Autograd sums the copies back into their source head.
+        cp = config.context_parallel_size
+        tp = config.tensor_model_parallel_size
+        groups = config.num_query_groups // tp
+        repeats = cp // math.gcd(cp, groups)
+        attention_config = config
+        if repeats > 1:
+            if kwargs.get("cp_comm_type") != "a2a":
+                raise ValueError("Head replication requires A2A context parallelism")
+            groups_for_kernel = config.num_query_groups * repeats
+            if config.num_attention_heads % groups_for_kernel:
+                raise ValueError("Replicated KV groups must divide the query head count")
+            attention_config = copy.copy(config)
+            attention_config.num_query_groups = groups_for_kernel
         super().__init__(
-            config=config,
+            config=attention_config,
             layer_number=layer_number,
             attn_mask_type=attn_mask_type,
             attention_type=attention_type,
@@ -106,13 +125,25 @@ class MiMoV2TEDotProductAttention(TEDotProductAttention):
             v_channels=config.v_head_dim,
             **kwargs,
         )
-        self.attention_value_scale = config.attention_value_scale
         if config.softmax_type == "learnable":
-            # TE stores only this TP rank's heads. The rollout weight updater
-            # gathers by Megatron parameter metadata before invoking Bridge.
             set_tensor_model_parallel_attributes(self.softmax_offset, True, 0, 1)
+        self.kv_repeats = repeats
+        self.attention_value_scale = config.attention_value_scale
+        cp_size = config.context_parallel_size
+        if (
+            cp_size > 1
+            and kwargs.get("cp_comm_type") == "a2a"
+            and config.softmax_type == "learnable"
+            and get_te_version().release[:3] == (2, 18, 0)
+        ):
+            # TE 2.18.0 A2A gathers the full sink gradient onto every CP rank.
+            # Megatron sums dense gradients over DP x CP, so each copy contributes 1/CP.
+            self.softmax_offset.register_hook(lambda grad: grad / cp_size)
 
     def forward(self, query, key, value, attention_mask, attn_mask_type, **kwargs):
+        if self.kv_repeats > 1:
+            key = key.repeat_interleave(self.kv_repeats, dim=-2)
+            value = value.repeat_interleave(self.kv_repeats, dim=-2)
         if self.attention_value_scale is not None:
             value = value * self.attention_value_scale
         return super().forward(query, key, value, attention_mask, attn_mask_type, **kwargs)

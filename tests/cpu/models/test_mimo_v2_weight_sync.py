@@ -46,7 +46,15 @@ def test_rollout_push_gathers_all_sink_heads(monkeypatch):
         module.softmax_offset = torch.nn.Parameter(shards[0])
 
     monkeypatch.setattr(TEDotProductAttention, "__init__", init_te)
-    config = SimpleNamespace(kv_channels=2, v_head_dim=1, softmax_type="learnable", attention_value_scale=1)
+    config = SimpleNamespace(
+        kv_channels=2,
+        v_head_dim=1,
+        softmax_type="learnable",
+        attention_value_scale=1,
+        context_parallel_size=1,
+        tensor_model_parallel_size=2,
+        num_query_groups=2,
+    )
     module = MiMoV2TEDotProductAttention(config, 2, None, "self")
     group = object()
     monkeypatch.setattr(common.mpu, "get_tensor_model_parallel_group", lambda: group)
